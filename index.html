@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Escáner de Texto (Cámara Trasera)</title>
+  <style>
+    :root{
+      --bg:#0b1020; --card:#121a36; --text:#eaf0ff; --muted:#93a1c8; --accent:#6ea8fe;
+      --ok:#33c07a; --warn:#ffb02e; --err:#ff6b6b;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Arial; color:var(--text); background:radial-gradient(1200px 800px at 70% -10%,#1b2553 0%, #0b1020 40%), var(--bg);} 
+    .wrap{max-width:960px; margin:0 auto; padding:24px}
+    header{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; flex-wrap:wrap}
+    h1{font-size:clamp(18px,3.5vw,28px); margin:0}
+    .card{background:var(--card); border:1px solid #27315e; border-radius:16px; padding:16px; box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    .grid{display:grid; grid-template-columns:1.2fr .8fr; gap:16px}
+    @media (max-width:768px){ 
+      .grid{grid-template-columns:1fr}
+      textarea{min-height:200px}
+      .controls button, .controls select{flex:1 1 auto}
+    }
+    .videoWrap{position:relative; border-radius:12px; overflow:hidden;}
+    video{width:100%; height:auto; max-height:60vh; display:block; background:#000; object-fit:cover}
+    .overlay{position:absolute; inset:0; pointer-events:none; border:2px dashed rgba(255,255,255,.25); border-radius:12px}
+    .controls{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px}
+    button, select{appearance:none; border:none; border-radius:12px; padding:10px 14px; font-weight:600; cursor:pointer}
+    button.primary{background:var(--accent); color:#0b1020}
+    button.ghost{background:#1b244d; color:var(--text)}
+    button.ok{background:var(--ok); color:#03140c}
+    button.warn{background:var(--warn); color:#1a1200}
+    button:disabled{opacity:.6; cursor:not-allowed}
+    .status{margin-top:6px; font-size:14px; color:var(--muted)}
+    textarea{width:100%; min-height:260px; resize:vertical; background:#0c1330; color:var(--text); border:1px solid #27315e; border-radius:12px; padding:12px; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace}
+    .row{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+    .badge{padding:6px 10px; border-radius:999px; background:#1f2a57; color:#cfe0ff; font-size:12px}
+    .hint{font-size:12px; color:#a6b4dd}
+    progress{width:100%; height:10px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Escáner de Texto con Cámara Trasera</h1>
+      <div class="row">
+        <span class="badge" id="permBadge">Permiso: —</span>
+        <span class="badge" id="deviceBadge">Dispositivo: —</span>
+        <span class="badge" id="langBadge">Idioma OCR: spa</span>
+      </div>
+    </header>
+
+    <div class="card grid">
+      <div>
+        <div class="videoWrap">
+          <video id="video" playsinline autoplay muted></video>
+          <div class="overlay"></div>
+        </div>
+        <div class="controls">
+          <button id="btnStart" class="primary">▶️ Iniciar cámara</button>
+          <button id="btnFlip" class="ghost">🔄 Cambiar cámara</button>
+          <button id="btnShot" class="ok">🪄 Escanear texto</button>
+          <button id="btnAuto" class="warn" aria-pressed="false">⚡ Auto (2s)</button>
+          <select id="lang">
+            <option value="spa" selected>Español (spa)</option>
+            <option value="eng">Inglés (eng)</option>
+            <option value="por">Portugués (por)</option>
+            <option value="fra">Francés (fra)</option>
+          </select>
+        </div>
+        <div class="status" id="status">Listo.</div>
+        <progress id="progress" max="1" value="0" hidden></progress>
+      </div>
+
+      <div>
+        <label class="hint">Texto detectado</label>
+        <textarea id="out" placeholder="Aquí aparecerá el texto reconocido…"></textarea>
+        <div class="controls">
+          <button id="btnCopy" class="primary">📋 Copiar al portapapeles</button>
+          <button id="btnClear" class="ghost">🧹 Limpiar</button>
+          <button id="btnDownload" class="ghost">💾 Descargar .txt</button>
+        </div>
+        <div class="hint">Consejos: buena iluminación, acercar y enfocar el texto, mantener estable el teléfono.</div>
+      </div>
+    </div>
+
+    <p class="hint" style="margin-top:12px">⚠️ Requiere conexión para cargar el modelo OCR y usar HTTPS. En iOS, "Cámara trasera" puede depender del navegador.</p>
+  </div>
+
+  <!-- Tesseract.js vía CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script>
+    const video = document.getElementById('video');
+    const out = document.getElementById('out');
+    const statusEl = document.getElementById('status');
+    const progressEl = document.getElementById('progress');
+    const btnStart = document.getElementById('btnStart');
+    const btnFlip = document.getElementById('btnFlip');
+    const btnShot = document.getElementById('btnShot');
+    const btnAuto = document.getElementById('btnAuto');
+    const btnCopy = document.getElementById('btnCopy');
+    const btnClear = document.getElementById('btnClear');
+    const btnDownload = document.getElementById('btnDownload');
+    const langSel = document.getElementById('lang');
+    const permBadge = document.getElementById('permBadge');
+    const deviceBadge = document.getElementById('deviceBadge');
+    const langBadge = document.getElementById('langBadge');
+
+    let currentStream = null;
+    let devices = [];
+    let deviceIndex = 0;
+    let autoTimer = null;
+    let worker = null;
+
+    function setStatus(msg){ statusEl.textContent = msg; }
+
+    async function listCameras(){
+      const all = await navigator.mediaDevices.enumerateDevices();
+      devices = all.filter(d => d.kind === 'videoinput');
+      deviceBadge.textContent = `Dispositivo: ${devices.length ? (deviceIndex+1)+"/"+devices.length : '—'}`;
+    }
+
+    async function startCamera(constraints){
+      try{
+        if(currentStream){ currentStream.getTracks().forEach(t=>t.stop()); }
+        currentStream = await navigator.mediaDevices.getUserMedia({ video: constraints, audio:false });
+        video.srcObject = currentStream;
+        await video.play();
+        permBadge.textContent = 'Permiso: concedido';
+        await listCameras();
+      }catch(err){
+        console.error(err);
+        permBadge.textContent = 'Permiso: denegado';
+        setStatus('No se pudo iniciar la cámara: '+ err.message);
+      }
+    }
+
+    async function init(){
+      if(!('mediaDevices' in navigator && 'getUserMedia' in navigator.mediaDevices)){
+        setStatus('Este navegador no soporta cámara.');
+        btnStart.disabled = true; return;
+      }
+      // Intentar trasera por defecto
+      await startCamera({ facingMode: { exact: 'environment' } }).catch(()=> startCamera({ facingMode:'environment' }));
+      // Precalentar worker OCR en segundo plano (idioma por defecto)
+      await initWorker(langSel.value);
+    }
+
+    async function switchCamera(){
+      if(!devices.length){ await listCameras(); }
+      if(!devices.length){ return; }
+      deviceIndex = (deviceIndex + 1) % devices.length;
+      const deviceId = devices[deviceIndex].deviceId;
+      await startCamera({ deviceId: { exact: deviceId } });
+    }
+
+    function grabFrame(){
+      const canvas = document.createElement('canvas');
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 720;
+      const scale = Math.min(1, 1280 / vw);
+      canvas.width = Math.floor(vw * scale);
+      canvas.height = Math.floor(vh * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    }
+
+    async function initWorker(lang){
+      if(worker){
+        try { await worker.terminate(); } catch(e){}
+        worker = null;
+      }
+      setStatus('Cargando modelo OCR…');
+      progressEl.hidden = false; progressEl.value = 0;
+      worker = await Tesseract.createWorker(lang, 1, {
+        logger: m => {
+          if(m.status === 'recognizing text' || m.status === 'loading tesseract core' || m.status === 'initializing tesseract'){ 
+            progressEl.hidden = false; progressEl.value = m.progress || 0; 
+          }
+        }
+      });
+      setStatus('Modelo listo.');
+      progressEl.hidden = true;
+      langBadge.textContent = `Idioma OCR: ${lang}`;
+    }
+
+    async function scanOnce(){
+      if(!worker){ await initWorker(langSel.value); }
+      const canvas = grabFrame();
+      setStatus('Reconociendo texto…');
+      progressEl.hidden = false; progressEl.value = 0;
+      const { data } = await worker.recognize(canvas);
+      progressEl.hidden = true;
+      const txt = (data && data.text ? data.text : '').trim();
+      if(txt){
+        out.value = txt;
+        try{
+          await navigator.clipboard.writeText(txt);
+          setStatus('Texto reconocido y copiado al portapapeles.');
+        }catch(e){
+          setStatus('Texto reconocido. No se pudo copiar automáticamente: ' + e.message);
+        }
+      }else{
+        setStatus('No se detectó texto. Intenta acercarte o mejorar la luz.');
+      }
+    }
+
+    function toggleAuto(){
+      const pressed = btnAuto.getAttribute('aria-pressed') === 'true';
+      if(pressed){
+        clearInterval(autoTimer); autoTimer = null;
+        btnAuto.setAttribute('aria-pressed','false');
+        btnAuto.textContent = '⚡ Auto (2s)';
+        setStatus('Auto desactivado.');
+      }else{
+        autoTimer = setInterval(scanOnce, 2000);
+        btnAuto.setAttribute('aria-pressed','true');
+        btnAuto.textContent = '⏸️ Detener Auto';
+        setStatus('Auto activado: escaneo cada 2s.');
+      }
+    }
+
+    btnStart.addEventListener('click', () => init());
+    btnFlip.addEventListener('click', () => switchCamera());
+    btnShot.addEventListener('click', () => scanOnce());
+    btnAuto.addEventListener('click', () => toggleAuto());
+    btnCopy.addEventListener('click', async () => {
+      try{ await navigator.clipboard.writeText(out.value || ''); setStatus('Copiado al portapapeles.'); }catch(e){ setStatus('No se pudo copiar: '+ e.message); }
+    });
+    btnClear.addEventListener('click', () => { out.value=''; setStatus('Limpio.'); });
+    btnDownload.addEventListener('click', () => {
+      const blob = new Blob([out.value||''], {type:'text/plain'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'texto_ocr.txt';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    });
+    langSel.addEventListener('change', async () => {
+      await initWorker(langSel.value);
+    });
+
+    if(location.protocol !== 'https:' && location.hostname !== 'localhost'){
+      setStatus('Sugerencia: abre esta página en HTTPS para usar cámara y clipboard.');
+    }
+  </script>
+</body>
+</html>
